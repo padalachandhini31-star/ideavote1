@@ -2,7 +2,7 @@
 import { useState, useEffect } from "react";
 import "./index.css";
 
-const API_URL = "http://localhost:8081/api/ideas";
+const API_URL = "https://ideavote1.onrender.com/api/ideas";
 
 const startingIdeas = [
   {
@@ -117,7 +117,7 @@ export default function App() {
       } catch (err) {
         console.error("Backend connection error:", err);
         setError(
-          "Could not connect to the backend. Check that Spring Boot is running on port 8081."
+          "Could not connect to the deployed backend. Please try again."
         );
       } finally {
         setLoading(false);
