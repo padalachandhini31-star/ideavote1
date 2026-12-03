@@ -1,600 +1,547 @@
-
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "./index.css";
+import BoardSidebar from "./components/BoardSidebar";
+import DiscoverBoard from "./components/DiscoverBoard";
+import AnalyticsDashboard from "./components/AnalyticsDashboard";
+import LoginPage from "./components/LoginPage";
+import { IdeaDetailModal, NewIdeaModal } from "./components/IdeaModals";
+import {
+  DEFAULT_BOARD_NAME,
+  STATUSES,
+  getAuthorMeta,
+  normalizeCategory,
+} from "./data/boardData";
 
-const API_URL = "https://ideavote1.onrender.com/api/ideas";
+const API_URL =
+  import.meta.env.VITE_API_URL || "https://ideavote1.onrender.com/api/ideas";
 
-const startingIdeas = [
-  {
-    title: "Campus Carpool",
-    category: "Campus Life",
-    description:
-      "Share rides with fellow students and save money while travelling.",
-    emoji: "🏣",
-  },
-  {
-    title: "SkillSwap",
-    category: "Education",
-    description:
-      "Students teach each other new skills and learn together for free.",
-    emoji: "🎓",
-  },
-  {
-    title: "Green Campus",
-    category: "Environment",
-    description:
-      "Make college greener with recycling and student-led eco projects.",
-    emoji: "🌱",
-  },
-  {
-    title: "Study Buddy AI",
-    category: "Technology",
-    description:
-      "Find study partners, share notes and plan study sessions.",
-    emoji: "🤖",
-  },
-];
+const STORAGE_IDEAS_KEY = "ideavote_board_ideas_v2";
+const STORAGE_VOTES_KEY = "ideavote_board_votes_v2";
+const STORAGE_TITLE_KEY = "ideavote_board_title_v2";
+const STORAGE_ACCOUNTS_KEY = "ideavote_accounts_v1";
+const STORAGE_USER_KEY = "ideavote_current_user_v1";
 
-const categories = [
-  "All",
-  "Technology",
-  "Education",
-  "Campus Life",
-  "Environment",
-];
+function safeReadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
-const emojiMap = {
-  "Campus Carpool": "🏣",
-  SkillSwap: "🎓",
-  "Green Campus": "🌱",
-  "Study Buddy AI": "🤖",
-};
+function hydrateIdea(raw, fallbackAuthor = "User", fallbackIndex = 0) {
+  let parsedComments = raw.comments;
+  if (!Array.isArray(parsedComments) && typeof raw.commentsJson === "string") {
+    try {
+      parsedComments = JSON.parse(raw.commentsJson);
+    } catch {
+      parsedComments = [];
+    }
+  }
+
+  return {
+    id: raw.id ?? Date.now() + fallbackIndex,
+    title: raw.title || "Untitled idea",
+    description: raw.description || "",
+    category: normalizeCategory(raw.category),
+    effort: raw.effort || "medium effort",
+    status: raw.status || "New",
+    votes: Number(raw.votes) || 0,
+    author: raw.author || fallbackAuthor,
+    commentCount:
+      typeof raw.commentCount === "number"
+        ? raw.commentCount
+        : Array.isArray(parsedComments)
+          ? parsedComments.length
+          : 0,
+    evaluations: Number(raw.evaluations) || 0,
+    createdAt: raw.createdAt || new Date().toISOString().slice(0, 10),
+    comments: Array.isArray(parsedComments) ? parsedComments : [],
+  };
+}
 
 export default function App() {
-  const [ideas, setIdeas] = useState([]);
-  const [votes, setVotes] = useState([]);
+  const [accounts, setAccounts] = useState(() =>
+    safeReadJson(STORAGE_ACCOUNTS_KEY, [])
+  );
+  const [currentUser, setCurrentUser] = useState(() =>
+    safeReadJson(STORAGE_USER_KEY, null)
+  );
+
+  const [viewMode, setViewMode] = useState("board"); // "board" | "dashboard"
+  const [activeTab, setActiveTab] = useState("discover"); // "discover" | "my-ideas" | "leaderboard"
+  const [boardTitle, setBoardTitle] = useState(
+    () => localStorage.getItem(STORAGE_TITLE_KEY) || DEFAULT_BOARD_NAME
+  );
+
+  const [ideas, setIdeas] = useState(() => {
+    const cached = safeReadJson(STORAGE_IDEAS_KEY, []);
+    return Array.isArray(cached)
+      ? cached.map((item, idx) => hydrateIdea(item, "User", idx))
+      : [];
+  });
+
+  const [votedIds, setVotedIds] = useState(() =>
+    safeReadJson(STORAGE_VOTES_KEY, [])
+  );
+
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("All");
-  const [showForm, setShowForm] = useState(false);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [newCategory, setNewCategory] = useState("Technology");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("All");
+  const [selectedStatus, setSelectedStatus] = useState("All");
+  const [sortBy, setSortBy] = useState("top");
 
-  // STEP 1: Load ideas from the H2 database through Spring Boot.
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [selectedIdeaId, setSelectedIdeaId] = useState(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [backendStatus, setBackendStatus] = useState("connecting");
+
   useEffect(() => {
-    async function loadIdeas() {
+    try {
+      localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(accounts));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [accounts]);
+
+  useEffect(() => {
+    try {
+      if (currentUser) {
+        localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(currentUser));
+      } else {
+        localStorage.removeItem(STORAGE_USER_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_TITLE_KEY, boardTitle);
+  }, [boardTitle]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_IDEAS_KEY, JSON.stringify(ideas));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [ideas]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_VOTES_KEY, JSON.stringify(votedIds));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [votedIds]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+
+    async function syncBackend() {
       try {
-        const response = await fetch(API_URL);
+        const res = await fetch(API_URL, { signal: controller.signal });
+        if (!res.ok) throw new Error("Backend error");
+        const data = await res.json();
+        if (cancelled) return;
 
-        if (!response.ok) {
-          throw new Error("Could not load ideas from the backend.");
-        }
-
-        let data = await response.json();
-
-        // If H2 is empty, save the sample ideas to the database.
-        if (data.length === 0) {
-          const savedSamples = await Promise.all(
-            startingIdeas.map(async (idea) => {
-              const saveResponse = await fetch(API_URL, {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  title: idea.title,
-                  category: idea.category,
-                  description: idea.description,
-                  votes: 0,
-                }),
-              });
-
-              if (!saveResponse.ok) {
-                throw new Error("Could not save the sample ideas.");
-              }
-
-              return saveResponse.json();
-            })
+        if (Array.isArray(data) && data.length > 0) {
+          const cached = safeReadJson(STORAGE_IDEAS_KEY, []);
+          const cachedById = new Map(
+            (Array.isArray(cached) ? cached : []).map((item) => [item.id, item])
           );
 
-          data = savedSamples;
+          const mergedBackend = data.map((item, idx) => {
+            const match = cachedById.get(item.id);
+            return hydrateIdea(
+              {
+                ...match,
+                ...item,
+                status: item.status || match?.status || "New",
+                effort: item.effort || match?.effort || "medium effort",
+                author: item.author || match?.author || "Community",
+                commentCount: item.commentCount ?? match?.commentCount ?? 0,
+                evaluations: item.evaluations ?? match?.evaluations ?? 0,
+                comments: item.comments || match?.comments || [],
+              },
+              "Community",
+              idx
+            );
+          });
+
+          setIdeas(mergedBackend);
         }
-
-        const backendIdeas = data.map((idea) => ({
-          ...idea,
-          category:
-            idea.category === "Transport"
-              ? "Campus Life"
-              : idea.category,
-          emoji: emojiMap[idea.title] || "💡",
-          votes: Number(idea.votes) || 0,
-        }));
-
-        setIdeas(backendIdeas);
-        setError("");
-      } catch (err) {
-        console.error("Backend connection error:", err);
-        setError(
-          "Could not connect to the deployed backend. Please try again."
-        );
+        setBackendStatus("online");
+      } catch {
+        if (!cancelled) {
+          setBackendStatus("offline");
+        }
       } finally {
-        setLoading(false);
+        clearTimeout(timer);
       }
     }
 
-    loadIdeas();
+    syncBackend();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, []);
 
-  // STEP 2: Save upvote changes to the H2 database.
-  async function vote(id) {
-    const idea = ideas.find((item) => item.id === id);
+  const selectedIdea = useMemo(
+    () => ideas.find((i) => i.id === selectedIdeaId) || null,
+    [ideas, selectedIdeaId]
+  );
 
-    if (!idea) return;
+  const statusCounts = useMemo(() => {
+    const counts = {};
+    STATUSES.forEach((s) => {
+      counts[s.name] = 0;
+    });
+    ideas.forEach((idea) => {
+      const key = idea.status || "New";
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    return counts;
+  }, [ideas]);
 
-    const hasVoted = votes.includes(id);
-    const newVotes = Math.max(
-      0,
-      idea.votes + (hasVoted ? -1 : 1)
+  const contributors = useMemo(() => {
+    const scores = {};
+    ideas.forEach((idea) => {
+      const author = (idea.author || "").trim();
+      if (!author) return;
+      scores[author] = (scores[author] || 0) + (idea.votes || 0);
+    });
+    return Object.entries(scores)
+      .map(([name, score]) => ({
+        name,
+        score,
+        ...getAuthorMeta(name),
+      }))
+      .sort((a, b) => b.score - a.score);
+  }, [ideas]);
+
+  const visibleIdeas = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return ideas
+      .filter((idea) => {
+        if (selectedCategory !== "All" && idea.category !== selectedCategory) {
+          return false;
+        }
+        if (selectedStatus !== "All" && idea.status !== selectedStatus) {
+          return false;
+        }
+        if (!query) return true;
+        return `${idea.title} ${idea.description} ${idea.category} ${idea.author || ""}`
+          .toLowerCase()
+          .includes(query);
+      })
+      .sort((a, b) => {
+        if (sortBy === "newest") {
+          return String(b.createdAt || b.id).localeCompare(
+            String(a.createdAt || a.id)
+          );
+        }
+        if (sortBy === "comments") {
+          const bComments = b.commentCount ?? (b.comments?.length || 0);
+          const aComments = a.commentCount ?? (a.comments?.length || 0);
+          return bComments - aComments;
+        }
+        return (b.votes || 0) - (a.votes || 0);
+      });
+  }, [ideas, search, selectedCategory, selectedStatus, sortBy]);
+
+  function handleLogin(account) {
+    setCurrentUser({
+      name: account.name,
+      email: account.email,
+      team: account.team || "Member",
+      initials: account.initials,
+      color: account.color,
+    });
+    setViewMode("board");
+    setActiveTab("discover");
+  }
+
+  function handleRegister(newAccount) {
+    setAccounts((prev) => [...prev, newAccount]);
+    handleLogin(newAccount);
+  }
+
+  function handleLogout() {
+    setCurrentUser(null);
+    setViewMode("board");
+    setSelectedIdeaId(null);
+    setShowNewModal(false);
+  }
+
+  async function handleToggleVote(id) {
+    const target = ideas.find((item) => item.id === id);
+    if (!target) return;
+
+    const alreadyVoted = votedIds.includes(id);
+    const nextVotes = Math.max(0, (target.votes || 0) + (alreadyVoted ? -1 : 1));
+
+    setIdeas((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, votes: nextVotes } : item))
+    );
+    setVotedIds((prev) =>
+      alreadyVoted ? prev.filter((vId) => vId !== id) : [...prev, id]
     );
 
-    try {
-      const response = await fetch(
-        `${API_URL}/${id}/votes?votes=${newVotes}`,
-        { method: "PUT" }
-      );
-
-      if (!response.ok) {
-        throw new Error("Could not save your vote.");
+    if (backendStatus === "online") {
+      try {
+        await fetch(`${API_URL}/${id}/votes?votes=${nextVotes}`, {
+          method: "PUT",
+        });
+      } catch {
+        // Keep optimistic state
       }
-
-      const updatedIdea = await response.json();
-
-      setIdeas((oldIdeas) =>
-        oldIdeas.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                ...updatedIdea,
-                category:
-                  updatedIdea.category === "Transport"
-                    ? "Campus Life"
-                    : updatedIdea.category,
-                emoji: emojiMap[updatedIdea.title] || "💡",
-                votes: Number(updatedIdea.votes) || 0,
-              }
-            : item
-        )
-      );
-
-      setVotes((oldVotes) =>
-        hasVoted
-          ? oldVotes.filter((voteId) => voteId !== id)
-          : [...oldVotes, id]
-      );
-
-      setError("");
-    } catch (err) {
-      console.error("Vote error:", err);
-      setError("Vote could not be saved. Please try again.");
     }
   }
 
-  // STEP 3: Submit a new idea using POST and save it in H2.
-  async function submitIdea(e) {
-    e.preventDefault();
+  async function handleCreateIdea(payload) {
+    const authorName = payload.author || currentUser?.name || "User";
+    const localIdea = hydrateIdea(
+      {
+        id: Date.now(),
+        ...payload,
+        author: authorName,
+        status: "New",
+        votes: 1,
+        commentCount: 0,
+        evaluations: 0,
+        createdAt: new Date().toISOString().slice(0, 10),
+        comments: [],
+      },
+      authorName
+    );
 
-    if (!title.trim() || !description.trim()) {
-      return;
+    let saved = localIdea;
+    if (backendStatus === "online") {
+      try {
+        const res = await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: payload.title,
+            category: payload.category,
+            description: payload.description,
+            votes: 1,
+            status: "New",
+            effort: payload.effort,
+            author: authorName,
+            commentCount: 0,
+            evaluations: 0,
+            commentsJson: "[]",
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          saved = hydrateIdea({ ...localIdea, ...json }, authorName);
+        }
+      } catch {
+        // Fallback to localIdea
+      }
     }
 
-    try {
-      const response = await fetch(API_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          title: title.trim(),
-          category: newCategory,
-          description: description.trim(),
-          votes: 0,
-        }),
-      });
+    setIdeas((prev) => [saved, ...prev]);
+    setVotedIds((prev) => [...prev, saved.id]);
+    setActiveTab("discover");
+    setSelectedCategory("All");
+    setSelectedStatus("All");
+  }
 
-      if (!response.ok) {
-        throw new Error("Idea could not be saved.");
+  async function handleUpdateStatus(id, nextStatus) {
+    setIdeas((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, status: nextStatus } : item
+      )
+    );
+
+    if (backendStatus === "online") {
+      try {
+        await fetch(`${API_URL}/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: nextStatus }),
+        });
+      } catch {
+        // Keep local update
       }
-
-      const savedIdea = await response.json();
-
-      const formattedIdea = {
-        ...savedIdea,
-        category:
-          savedIdea.category === "Transport"
-            ? "Campus Life"
-            : savedIdea.category,
-        emoji: emojiMap[savedIdea.title] || "💡",
-        votes: Number(savedIdea.votes) || 0,
-      };
-
-      setIdeas((oldIdeas) => [
-        formattedIdea,
-        ...oldIdeas.filter((item) => item.id !== formattedIdea.id),
-      ]);
-
-      setTitle("");
-      setDescription("");
-      setNewCategory("Technology");
-      setCategory("All");
-      setSearch("");
-      setShowForm(false);
-      setError("");
-    } catch (err) {
-      console.error("Submit idea error:", err);
-      setError(
-        "Idea save avvaledu. Backend running lo undo check cheyyi."
-      );
     }
   }
 
-  const visibleIdeas = ideas
-    .filter(
-      (idea) => category === "All" || idea.category === category
-    )
-    .filter((idea) =>
-      `${idea.title} ${idea.description} ${idea.category}`
-        .toLowerCase()
-        .includes(search.toLowerCase())
-    )
-    .sort((a, b) => b.votes - a.votes);
+  async function handleEvaluateIdea(id) {
+    const target = ideas.find((item) => item.id === id);
+    if (!target) return;
+    const nextEval = (target.evaluations || 0) + 1;
 
-  const totalVotes = ideas.reduce(
-    (sum, idea) => sum + idea.votes,
-    0
-  );
+    setIdeas((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, evaluations: nextEval } : item
+      )
+    );
 
-  const leaders = [...ideas].sort(
-    (a, b) => b.votes - a.votes
-  );
+    if (backendStatus === "online") {
+      try {
+        await fetch(`${API_URL}/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ evaluations: nextEval }),
+        });
+      } catch {
+        // Keep local update
+      }
+    }
+  }
+
+  async function handleAddComment(id, text) {
+    const newComment = {
+      id: `c-${Date.now()}`,
+      author: currentUser?.name || "User",
+      text,
+      time: "Just now",
+    };
+
+    let updatedComments = [];
+    let updatedCount = 1;
+
+    setIdeas((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        updatedComments = [...(item.comments || []), newComment];
+        updatedCount = (item.commentCount ?? (item.comments?.length || 0)) + 1;
+        return {
+          ...item,
+          comments: updatedComments,
+          commentCount: updatedCount,
+        };
+      })
+    );
+
+    if (backendStatus === "online") {
+      try {
+        await fetch(`${API_URL}/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            commentCount: updatedCount,
+            commentsJson: JSON.stringify(updatedComments),
+          }),
+        });
+      } catch {
+        // Keep local update
+      }
+    }
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginPage
+        boardTitle={boardTitle}
+        accounts={accounts}
+        onLogin={handleLogin}
+        onRegister={handleRegister}
+      />
+    );
+  }
 
   return (
-    <div className="app">
-      <header className="navbar">
-        <a className="logo" href="#home">
-          ✳ Idea<span>Vote</span>
-        </a>
-
-        <nav>
-          <a href="#home">Home</a>
-          <a href="#ideas">Explore Ideas</a>
-          <a href="#leaderboard">Leaderboard</a>
-        </nav>
-
-        <button
-          className="button primary"
-          onClick={() => setShowForm(true)}
-        >
-          + Submit Idea
-        </button>
-      </header>
-
-      <main>
-        {error && (
-          <div
-            role="alert"
-            style={{
-              padding: "12px 20px",
-              margin: "12px",
-              borderRadius: "8px",
-              background: "#fff0f0",
-              color: "#a32121",
-            }}
-          >
-            {error}
-          </div>
-        )}
-
-        <section className="hero" id="home">
-          <div className="hero-text">
-            <span className="eyebrow">
-              ✦ YOUR IDEAS. YOUR VOICE.
-            </span>
-
-            <h1>
-              Big ideas start
-              <br />
-              with <span>one vote.</span>
-            </h1>
-
-            <p>
-              Share what is on your mind. Discover brilliant ideas.
-              Help turn the next big thing into reality.
-            </p>
-
-            <div className="hero-buttons">
-              <a className="button primary" href="#ideas">
-                Explore Ideas ↗
-              </a>
-
-              <button
-                className="button secondary"
-                onClick={() => setShowForm(true)}
-              >
-                ＋ Share Your Idea
-              </button>
-            </div>
-
-            <div className="hero-note">
-              💜 Every great idea deserves a chance.
-            </div>
-          </div>
-
-          <div className="hero-visual">
-            <div className="orb">💡</div>
-            <span className="float float-one">✨ Think big</span>
-            <span className="float float-two">
-              🚀 Make it happen
-            </span>
-            <span className="float float-three">
-              ♡ Vote for change
-            </span>
-          </div>
-        </section>
-
-        <section className="stats">
-          <div>
-            <span>💡</span>
-            <strong>{ideas.length}</strong>
-            <small>Ideas Shared</small>
-          </div>
-
-          <div>
-            <span>💜</span>
-            <strong>{totalVotes.toLocaleString()}</strong>
-            <small>Community Votes</small>
-          </div>
-
-          <div>
-            <span>🌟</span>
-            <strong>350+</strong>
-            <small>Creative Minds</small>
-          </div>
-        </section>
-
-        <section className="ideas-section" id="ideas">
-          <div className="section-heading">
-            <div>
-              <span className="eyebrow">
-                DISCOVER SOMETHING NEW
-              </span>
-              <h2>
-                Ideas worth <span>sharing.</span>
-              </h2>
-              <p>Find an idea you love? Give it your vote.</p>
-            </div>
-
-            <button
-              className="button secondary"
-              onClick={() => setShowForm(true)}
-            >
-              ＋ Submit Idea
-            </button>
-          </div>
-
-          <div className="filters">
-            <input
-              className="search"
-              placeholder="⌕ Search amazing ideas..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search ideas"
-            />
-
-            <div className="chips">
-              {categories.map((item) => (
-                <button
-                  key={item}
-                  className={
-                    category === item ? "chip active" : "chip"
-                  }
-                  onClick={() => setCategory(item)}
-                >
-                  {item}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {loading ? (
-            <p>Loading ideas from database...</p>
-          ) : (
-            <div className="ideas-grid">
-              {visibleIdeas.map((idea, index) => (
-                <article className="idea-card" key={idea.id}>
-                  <div className={`idea-image image-${index % 4}`}>
-                    <span>{idea.emoji}</span>
-                    <small>
-                      IDEA #{String(index + 1).padStart(2, "0")}
-                    </small>
-                  </div>
-
-                  <div className="idea-body">
-                    <span className="tag">{idea.category}</span>
-                    <h3>{idea.title}</h3>
-                    <p>{idea.description}</p>
-
-                    <div className="idea-footer">
-                      <span>
-                        ▲ <b>{idea.votes}</b> votes
-                      </span>
-
-                      <button
-                        className={
-                          votes.includes(idea.id)
-                            ? "vote-button voted"
-                            : "vote-button"
-                        }
-                        onClick={() => vote(idea.id)}
-                      >
-                        {votes.includes(idea.id)
-                          ? "✓ Voted"
-                          : "↑ Upvote"}
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              ))}
-
-              {visibleIdeas.length === 0 && (
-                <div className="empty">
-                  <h3>No ideas found 🔎</h3>
-                  <p>Try another search or category.</p>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-
-        <section className="leaderboard" id="leaderboard">
-          <div>
-            <span className="eyebrow">
-              COMMUNITY FAVOURITES
-            </span>
-            <h2>
-              The <span>leaderboard.</span>
-            </h2>
-            <p>
-              Ideas ranked by votes, including newly submitted ideas.
-            </p>
-          </div>
-
-          <div className="leader-list">
-            {leaders.map((idea, index) => (
-              <div className="leader-row" key={idea.id}>
-                <span className={`rank rank-${(index % 3) + 1}`}>
-                  {index + 1}
-                </span>
-
-                <span className="leader-emoji">{idea.emoji}</span>
-
-                <div className="leader-name">
-                  <b>{idea.title}</b>
-                  <small>{idea.category}</small>
-                </div>
-
-                <strong>
-                  {idea.votes} <small>votes</small>
-                </strong>
-              </div>
-            ))}
-
-            {leaders.length === 0 && !loading && (
-              <p>No ideas submitted yet.</p>
-            )}
-          </div>
-        </section>
-
-        <section className="cta">
-          <div>
-            <h2>
-              Got an idea? <span>Let's hear it.</span>
-            </h2>
-            <p>
-              Your next big idea could inspire hundreds. Start sharing
-              today.
-            </p>
-          </div>
-
-          <button
-            className="button cta-button"
-            onClick={() => setShowForm(true)}
-          >
-            Share Your Idea ↗
-          </button>
-        </section>
-      </main>
-
-      <footer>
-        <a className="logo" href="#home">
-          ✳ Idea<span>Vote</span>
-        </a>
-        <p>Good ideas deserve a chance.</p>
-        <small>
-          © 2026 IdeaVote · Student Innovation Platform
-        </small>
-      </footer>
-
-      {showForm && (
-        <div
-          className="modal-overlay"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setShowForm(false);
-            }
-          }}
-        >
-          <form className="modal" onSubmit={submitIdea}>
+    <div className="app-root">
+      {viewMode === "dashboard" ? (
+        <AnalyticsDashboard
+          ideas={ideas}
+          boardTitle={boardTitle}
+          setBoardTitle={setBoardTitle}
+          currentUser={currentUser}
+          onBackToBoard={() => setViewMode("board")}
+          onLogout={handleLogout}
+          onUpdateStatus={handleUpdateStatus}
+          onEvaluateIdea={handleEvaluateIdea}
+          onSelectIdea={(idea) => setSelectedIdeaId(idea.id)}
+          contributors={contributors}
+        />
+      ) : (
+        <div className="board-shell">
+          <div className="mobile-board-bar">
             <button
               type="button"
-              className="close"
-              onClick={() => setShowForm(false)}
+              className="mobile-menu-trigger"
+              onClick={() => setMobileSidebarOpen(true)}
             >
-              ×
+              ☰ {boardTitle}
             </button>
-
-            <span className="eyebrow">YOUR TURN TO INSPIRE</span>
-            <h2>
-              Share your <span>big idea.</span>
-            </h2>
-            <p>Tell the community what you have in mind.</p>
-
-            <label htmlFor="idea-title">Idea title</label>
-            <input
-              id="idea-title"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Give title of your idea"
-              maxLength={70}
-              required
-            />
-
-            <label htmlFor="idea-category">Category</label>
-            <select
-              id="idea-category"
-              value={newCategory}
-              onChange={(e) => setNewCategory(e.target.value)}
-            >
-              {categories
-                .filter((item) => item !== "All")
-                .map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-            </select>
-
-            <label htmlFor="idea-description">Description</label>
-            <textarea
-              id="idea-description"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Describe your idea..."
-              rows={4}
-              maxLength={400}
-              required
-            />
-
             <button
-              type="submit"
-              className="button primary publish"
+              type="button"
+              className="share-idea-btn small"
+              onClick={() => setShowNewModal(true)}
             >
-              Publish Idea ↗
+              + Share
             </button>
-          </form>
+          </div>
+
+          <BoardSidebar
+            boardTitle={boardTitle}
+            currentUser={currentUser}
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            selectedStatus={selectedStatus}
+            setSelectedStatus={setSelectedStatus}
+            statusCounts={statusCounts}
+            onOpenDashboard={() => setViewMode("dashboard")}
+            onLogout={handleLogout}
+            mobileOpen={mobileSidebarOpen}
+            onCloseMobile={() => setMobileSidebarOpen(false)}
+          />
+
+          <main className="board-main-scroll">
+            <DiscoverBoard
+              currentUser={currentUser}
+              activeTab={activeTab}
+              setActiveTab={setActiveTab}
+              ideas={ideas}
+              visibleIdeas={visibleIdeas}
+              votedIds={votedIds}
+              onToggleVote={handleToggleVote}
+              onOpenNewIdea={() => setShowNewModal(true)}
+              onSelectIdea={(idea) => setSelectedIdeaId(idea.id)}
+              search={search}
+              setSearch={setSearch}
+              selectedCategory={selectedCategory}
+              setSelectedCategory={setSelectedCategory}
+              selectedStatus={selectedStatus}
+              setSelectedStatus={setSelectedStatus}
+              sortBy={sortBy}
+              setSortBy={setSortBy}
+              contributors={contributors}
+              backendStatus={backendStatus}
+            />
+          </main>
         </div>
       )}
+
+      <NewIdeaModal
+        open={showNewModal}
+        currentUser={currentUser}
+        onClose={() => setShowNewModal(false)}
+        onSubmit={handleCreateIdea}
+      />
+
+      <IdeaDetailModal
+        idea={selectedIdea}
+        currentUser={currentUser}
+        voted={selectedIdea ? votedIds.includes(selectedIdea.id) : false}
+        onClose={() => setSelectedIdeaId(null)}
+        onToggleVote={handleToggleVote}
+        onUpdateStatus={handleUpdateStatus}
+        onAddComment={handleAddComment}
+        onEvaluateIdea={handleEvaluateIdea}
+      />
     </div>
   );
 }
